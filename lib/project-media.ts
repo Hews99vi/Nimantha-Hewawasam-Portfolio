@@ -41,3 +41,11 @@ export function imageUrl(path: string) {
     ? `${base.replace(/\/$/, "")}/storage/v1/object/public/${PROJECT_BUCKET}/${path}`
     : "";
 }
+
+export function shouldServeProjectOriginal(src: string) {
+  if (process.env.PORTFOLIO_DEPLOY_TARGET !== "cloudflare") return false;
+  const prefix = imageUrl("");
+  return (
+    !!prefix && src.startsWith(prefix) && objectPath.test(src.slice(prefix.length))
+  );
+}

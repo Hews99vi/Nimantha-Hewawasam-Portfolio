@@ -96,11 +96,26 @@ const tables = {
     p.category_ids.map((category_id) => ({ post_id: p.id, category_id })),
   ),
 };
-const server = createServer((request, response) => {
+const backendOnly = process.argv.includes("--backend-only");
+const server = createServer(async (request, response) => {
   const url = new URL(request.url, "http://localhost");
   if (url.pathname.startsWith("/storage/")) {
     response.writeHead(200, { "Content-Type": "image/png" });
     response.end(image);
+    return;
+  }
+  if (backendOnly && !url.pathname.startsWith("/rest/v1/")) {
+    try {
+      const upstream = await fetch("http://localhost:4182" + url.pathname + url.search, {
+        redirect: "manual", signal: AbortSignal.timeout(30000),
+      });
+      const headers = new Headers(upstream.headers);
+      for (const name of ["content-encoding", "content-length", "transfer-encoding", "connection"]) headers.delete(name);
+      response.writeHead(upstream.status, Object.fromEntries(headers));
+      response.end(Buffer.from(await upstream.arrayBuffer()));
+    } catch {
+      response.writeHead(502).end();
+    }
     return;
   }
   const name = url.pathname.split("/").pop();
@@ -110,6 +125,13 @@ const server = createServer((request, response) => {
   response.writeHead(200, { "Content-Type": "application/json" });
   response.end(JSON.stringify(data));
 });
+if (backendOnly) {
+  server.listen(4318, "127.0.0.1");
+} else {
+  await startNextFixture();
+}
+
+async function startNextFixture() {
 // Next dev locks its project directory. Use an isolated copy so tests can run
 // alongside the owner's local server without changing generated files or config.
 const projectDirectory = process.cwd();
@@ -124,7 +146,6 @@ for (const source of [
   "package.json",
   "package-lock.json",
   "tsconfig.json",
-  "next-env.d.ts",
   "next.config.ts",
   "postcss.config.mjs",
   "proxy.ts",
@@ -170,3 +191,4 @@ server.listen(4318, "127.0.0.1", async () => {
   }
   child.on("exit", async code => { server.close(); await rm(testDirectory, { recursive: true, force: true }); process.exit(code ?? 0); });
 });
+}

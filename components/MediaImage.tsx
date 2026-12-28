@@ -1,6 +1,7 @@
 "use client";
 import Image from "next/image";
 import { useState } from "react";
+import { shouldServeProjectOriginal } from "@/lib/project-media";
 export function MediaImage({
   src,
   alt,
@@ -36,6 +37,8 @@ export function MediaImage({
     );
   return (
     <Image
+      // vinext's Unpic integration otherwise requests Supabase's disabled resize endpoint.
+      unoptimized={shouldServeProjectOriginal(src)}
       src={src}
       alt={alt}
       width={width}

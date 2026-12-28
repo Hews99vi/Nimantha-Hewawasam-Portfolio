@@ -12,22 +12,32 @@
     "typecheck": "tsc --noEmit",
     "test:standalone": "playwright test --config playwright.production.config.ts",
     "release:prepare": "node scripts/deploy/prepare.mjs",
-    "images:prepare": "node scripts/images/prepare.mjs"
+    "images:prepare": "node scripts/images/prepare.mjs",
+    "dev:vinext": "vite dev --port 3001",
+    "build:vinext": "vite build",
+    "start:vinext": "vite preview",
+    "check:vinext": "cf workers versions create --prebuilt --dry-run",
+    "smoke:vinext": "node scripts/deploy/smoke.mjs",
+    "deploy:vinext": "node scripts/deploy/cloudflare.mjs"
   },
   "dependencies": {
     "@fontsource-variable/manrope": "^5.3.0",
     "@supabase/ssr": "^0.12.0",
     "@supabase/supabase-js": "^2.108.2",
+    "@vinext/cloudflare": "^1.5.1",
     "lucide-react": "latest",
     "marked": "^18.0.5",
     "next": "^16.4.6",
-    "react": "latest",
-    "react-dom": "latest",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-server-dom-webpack": "^19.3.1",
     "sanitize-html": "^2.18.2",
     "tus-js-client": "^4.3.1",
+    "vinext": "^1.4.9",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.2.3",
     "@electric-sql/pglite": "^0.5.12",
     "@playwright/test": "^1.64.1",
     "@tailwindcss/postcss": "^4.3.3",
@@ -35,14 +45,24 @@
     "@types/react": "latest",
     "@types/react-dom": "latest",
     "@types/sanitize-html": "^2.16.2",
+    "@vitejs/plugin-react": "^6.4.0",
+    "@vitejs/plugin-rsc": "^0.5.41",
+    "cf": "^1.4.0",
     "eslint": "latest",
     "eslint-config-next": "^16.4.6",
     "sharp": "^0.35.5",
     "tailwindcss": "^4.3.3",
     "typescript": "latest",
+    "vite": "^8.4.6",
     "vitest": "^5.0.5"
   },
   "engines": {
     "node": ">=22.12 <23"
+  },
+  "type": "module",
+  "overrides": {
+    "satori": {
+      "fflate": "0.7.5"
+    }
   }
 }

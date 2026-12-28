@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   MAX_IMAGE_BYTES,
+  imageUrl,
   ownsImagePath,
   projectImagesSchema,
+  shouldServeProjectOriginal,
   validateUpload,
 } from "@/lib/project-media";
 import { normalizeProjects, publicProjects } from "@/lib/projects";
@@ -19,6 +21,32 @@ const image = {
   size: 1024,
 };
 describe("original image boundaries", () => {
+  it("bypasses resizing only for configured public project originals on Cloudflare", () => {
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://example.supabase.co/");
+    try {
+      const src = imageUrl(image.storage_path);
+      vi.stubEnv("PORTFOLIO_DEPLOY_TARGET", "");
+      expect(shouldServeProjectOriginal(src)).toBe(false);
+      vi.stubEnv("PORTFOLIO_DEPLOY_TARGET", "cloudflare");
+      expect(shouldServeProjectOriginal(src)).toBe(true);
+      for (const other of [
+        "/images/optimized/portrait.webp",
+        src.replace("example.supabase.co", "example.supabase.co.invalid"),
+        src.replace("/project-images/", "/other/"),
+        src.replace("/object/public/", "/object/sign/"),
+        src.replace("/object/public/", "/render/image/public/"),
+        src + "?width=640",
+        src + "/../other.png",
+      ]) {
+        expect(shouldServeProjectOriginal(other)).toBe(false);
+      }
+      vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+      expect(shouldServeProjectOriginal(src)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("accepts supported originals up to 20 MB and rejects empty, oversized and unsupported files", () => {
     expect(
       validateUpload({ type: "image/png", size: MAX_IMAGE_BYTES }),
