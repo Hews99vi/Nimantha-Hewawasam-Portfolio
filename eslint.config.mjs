@@ -9,6 +9,8 @@ const eslintConfig = defineConfig([
   { files: ["scripts/deploy/*.cjs"], rules: { "@typescript-eslint/no-require-imports": "off" } },
   globalIgnores([
     ".next/**",
+    ".cloudflare/output/**",
+    ".cloudflare/types/**",
     "out/**",
     "build/**",
     "next-env.d.ts",

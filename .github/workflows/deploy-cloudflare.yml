@@ -1,0 +1,129 @@
+name: Cloudflare portfolio
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, cloudflare-migration]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Promote this reviewed main commit to production
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  NEXT_PUBLIC_SITE_URL: https://nimantha.online
+  PORTFOLIO_REVISION: ${{ github.sha }}
+  CF_TELEMETRY_DISABLED: "1"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: "22.22.3"
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm audit --audit-level=moderate
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: ./node_modules/.bin/playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - run: npm run test:standalone
+      - name: Build, dry run and smoke-test a local Worker with synthetic data
+        env:
+          PORTFOLIO_DEPLOY_TARGET: cloudflare
+          NEXT_PUBLIC_SUPABASE_URL: http://127.0.0.1:4318
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: test-fixture-public-key
+          CLOUDFLARE_KV_NAMESPACE_ID: "11111111111111111111111111111111"
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types tests/fixture-server.mjs --backend-only &
+          backend=$!
+          trap 'kill "$backend" 2>/dev/null || true' EXIT
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:4318/rest/v1/site_intro -o /dev/null
+          npm run build:vinext
+          npm run check:vinext >/dev/null 2>&1
+          npm run start:vinext -- --port 4182 --strictPort &
+          preview=$!
+          trap 'kill "$preview" "$backend" 2>/dev/null || true' EXIT
+          curl -fsS --retry 15 --retry-connrefused --retry-delay 1 http://localhost:4182/api/health -o /dev/null
+          npm run smoke:vinext
+
+  production:
+    if: >-
+      github.repository == 'Hews99vi/Nimantha-Hewawasam-Portfolio' &&
+      github.event_name == 'workflow_dispatch' && inputs.deploy &&
+      github.ref == 'refs/heads/main' && vars.CLOUDFLARE_DEPLOY_ENABLED == 'true'
+    needs: validate
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: portfolio-production
+      cancel-in-progress: false
+    env:
+      PORTFOLIO_DEPLOY_TARGET: cloudflare
+      PORTFOLIO_RELEASE: production
+      NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL }}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.NEXT_PUBLIC_SUPABASE_ANON_KEY }}
+      CLOUDFLARE_KV_NAMESPACE_ID: ${{ vars.CLOUDFLARE_KV_NAMESPACE_ID }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: "22.22.3"
+          package-manager-cache: false
+      - run: npm ci
+      - run: ./node_modules/.bin/playwright install --with-deps chromium
+      - name: Rebuild approved SHA with production public values and validate upload
+        run: |
+          set -euo pipefail
+          npm run build:vinext
+          npm run check:vinext >/dev/null 2>&1
+      - name: Smoke-test the exact build with read-only queries
+        run: |
+          set -euo pipefail
+          npm run start:vinext -- --port 4182 --strictPort >"$RUNNER_TEMP/preview.log" 2>&1 &
+          preview=$!
+          trap 'kill "$preview" 2>/dev/null || true' EXIT
+          curl -fsS --retry 15 --retry-connrefused --retry-delay 2 http://localhost:4182/api/health -o /dev/null
+          npm run smoke:vinext
+      - name: Reject a superseded commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+      - name: Verify existing Worker, upload version and promote
+        env:
+          CLOUDFLARE_DEPLOY_ENABLED: ${{ vars.CLOUDFLARE_DEPLOY_ENABLED }}
+          RELEASE_APPROVED: ${{ inputs.deploy }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: npm run deploy:vinext
+      - name: Verify public release after propagation
+        run: |
+          set -euo pipefail
+          for i in {1..12}; do
+            if curl -fsS --max-time 10 https://nimantha.online/api/health |
+              jq -e --arg sha "$GITHUB_SHA" '.status == "ok" and .revision == $sha' >/dev/null; then
+              npm run smoke:vinext -- --live
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Release did not become healthy. Review the previous Worker version." >&2
+          exit 1

@@ -3,6 +3,7 @@
 
 # next.js
 /.next/
+/next-env.d.ts
 /out/
 
 # production
@@ -40,3 +41,6 @@ dist
 !/.impeccable/design.json
 
 /.release/
+.vinext/
+.cloudflare/
+.dev.vars*

@@ -30,8 +30,8 @@ The Contact panel shows the saved number with the recognizable WhatsApp logo and
 
 1. Back up the database. Apply `supabase/migrations/202610270001_project_galleries.sql`, `supabase/migrations/202611240001_contact_whatsapp.sql`, and `supabase/migrations/202611240002_admin_integrity.sql` in order in the Supabase SQL editor, skipping already-applied migrations. They are additive/idempotent; the integrity migration installs admin-only transaction functions without rewriting content.
 2. Confirm that `projects` has `slug` and `images`, and Storage has the `project-images` bucket with a 20 MB limit and the supplied admin policies.
-3. Complete the one-time Namecheap release setup below before enabling automatic deployment. Keep the public build settings and cPanel runtime settings consistent. A change to `NEXT_PUBLIC_*` settings requires a new build and commit/release; completed commit-named release directories are immutable.
-4. Smoke-test a public project URL, admin login, image upload, save/reload, and testimonial activation.
+3. Review the [Cloudflare release instructions](#cloudflare-worker-releases) before enabling the production job. Rebuild after changing any public setting.
+4. Use a synthetic or staging project to test admin uploads and write operations. Public release checks use GET requests.
 
 For a new database use `supabase/schema.sql`. **Do not run `supabase/seed.sql` against an existing installation:** it deliberately deletes and replaces content. Its testimonial examples are inactive.
 
@@ -89,11 +89,70 @@ Home's hero, both About portraits, and the navigation logo use prebuilt responsi
 
 After replacing one of those source files, run `npm run images:prepare` and commit the generated variants plus `lib/local-image-assets.json`. The script uses Sharp, preserves alpha and aspect ratio, never upscales, and produces quality-90 hero/logo and quality-95 About variants. Existing variants may remain for old browser caches.
 
-Project images still use the single Next.js quality-90/95 pipeline, with card sizes matching the real capped layout. Supabase originals and original-resolution inspection remain unchanged. Performance must be rechecked on production after deployment; local payload reductions do not establish a production LCP score.
+The standalone Next.js build uses quality-90/95 previews. On Cloudflare, vinext would rewrite public Supabase project URLs to a disabled image transformation endpoint. Cards, galleries and thumbnails therefore share the same original URL. Lazy loading defers offscreen images, but even a small preview can transfer the full upload. The Images binding handles local optimizer requests only. Check transfer sizes and LCP after deployment.
 
-## Automatic Namecheap deployment
+## Cloudflare Worker releases
 
-Push or merge to `main` to validate, build, upload and restart the existing cPanel application automatically. Pull requests and other branches validate without touching hosting. `workflow_dispatch` repeats the same deployment; no staging mode, launcher setup, release pointer, or `CPANEL_RELEASES_READY` variable is required. The startup filename remains **server.js**.
+The delivery target is the existing **nimantha-portfolio** Worker. GitHub Actions is the sole release driver. Leave the Git integration in Workers Builds disconnected. The Worker uses the existing dashboard custom domain, www redirect rule, TLS settings and workers.dev switch. Keep the current compatibility date, Node compatibility, asset routing, Images and KV configuration together in `cloudflare.config.ts`. No Wrangler configuration is needed.
+
+### Local verification
+
+Use Node 22 (22.22.3 in CI), the committed lockfile and a gitignored `.env` in this worktree. Next development can use `.env.local`. Keep these two files consistent when both exist. Use the three names in `.env.example`, the public project origin without a trailing slash and a public Supabase anon key. For a production preview set `NEXT_PUBLIC_SITE_URL=https://nimantha.online` in the ignored build file. Keep local dev origins in the local development configuration. The release validator checks the public key type and the legacy JWT's project and role before production compilation. The public values are included in browser bundles and Worker text bindings. Treat all build outputs as private. Never use a service-role key, database password, private signing key or Cloudflare API token in these files.
+
+```sh
+npm ci
+npm audit --audit-level=moderate
+npm run lint
+npm run typecheck
+npm test
+./node_modules/.bin/playwright install chromium
+npm run test:e2e
+npm run test:standalone
+export PORTFOLIO_DEPLOY_TARGET=cloudflare
+export PORTFOLIO_RELEASE=production
+export PORTFOLIO_REVISION="$(git rev-parse HEAD)"
+node --env-file=.env --run build:vinext
+node --env-file=.env --run check:vinext >/dev/null
+node --env-file=.env --run start:vinext -- --port 4182 --strictPort
+```
+
+In another shell export the same revision, then run `node --env-file=.env --run smoke:vinext`. Use `npm run dev:vinext` for hot reload. A dirty local build carries HEAD for comparison only. Workers run locally with simulated KV and Images. The preview checks read public Supabase data. The production job rebuilds a clean checkout and sets the SHA from GitHub. A dry run validates the Worker package without authenticating or checking the live account. Never publish the synthetic PR build.
+
+### Integration and approvals
+
+1. Disable the previous hosting workflow in Actions before merging. Its old push trigger is still present on the current default branch. Disable any external builds for the same Worker. Preserve the old server and its rollback access. The prior workflow remains in Git history. Retire hosting credentials separately after the fallback window.
+2. Protect main with PR reviews, the validate check, and restricted pushes. Require review of changes to workflows, build tools and deployment scripts. Recheck `git fetch origin main`, `git rev-list --left-right --count HEAD...origin/main` and `git diff --stat HEAD origin/main`. If the base has substantive changes, reconcile them on the migration branch and repeat validation before review. Use a PR targeting main. The environment lock remains off during initial checks.
+3. Create the GitHub **production** environment under Settings → Environments. Allow the main branch only, require a reviewer and prevent self-approval/bypass. If those protections are unavailable, keep the release lock closed until equivalent approval is enforced. Store production inputs at environment scope only. Use the existing account, namespace and Worker. Inspect the active version's bindings before enabling deployment.
+4. Under Settings → Secrets and variables → Actions, create the **repository variable** `CLOUDFLARE_DEPLOY_ENABLED` with value `false`. Job conditions run before the environment opens. Configure these entries in **production**:
+
+| Kind | Name | Source and purpose |
+| --- | --- | --- |
+| Variable | `NEXT_PUBLIC_SUPABASE_URL` | Existing hosted project origin, used by client, Worker, CSP and smoke checks |
+| Secret | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Existing browser-safe public key, masked in the runner. It is public when served. |
+| Variable | `CLOUDFLARE_KV_NAMESPACE_ID` | 32 lowercase hex characters from the active Worker's VINEXT_KV_CACHE binding. Use the namespace ID, never its display name. |
+| Secret | `CLOUDFLARE_ACCOUNT_ID` | Existing 32-character account ID, supplied only during release |
+| Secret | `CLOUDFLARE_API_TOKEN` | Restricted account token supplied only during release |
+
+In the Cloudflare dashboard use My Profile → API Tokens → Create Token → Custom token. Select only the hosting account and Account → Workers Scripts → Edit (includes the read checks). Set an expiry and rotate before it expires. The script uses Workers reads, a version upload with static assets and a percentage deployment. No DNS edits, zone routes edits or KV creation are part of this process. If the account requests additional permissions, inspect the specific denied operation before expanding scope. Never use the global API key. Keep Cloudflare credentials out of repository-level secrets. The workflow fixes the canonical site origin and sets `PORTFOLIO_REVISION` to the exact SHA. The three NEXT_PUBLIC values must match at compile time and runtime.
+
+### First controlled release
+
+The workflow validates PRs into main, pushes to the migration branch and main, and manual runs. It uses a synthetic Supabase backend, a dummy KV identifier, a local Worker and an unauthenticated dry run. It consumes no production credentials. CI uses the lockfile's local cf executable and the same prebuilt output used by the vinext adapter.
+
+1. Review successful PR and main checks. Confirm the checklist above, one active Worker version at 100%, the existing custom domain and KV namespace, and record the previous version ID, traffic and bindings. Check that production public variables match. Additional dashboard bindings and secrets need explicit review and migration before activation. Confirm the schema prerequisites with the database owner. The historic schema preflight includes RPC POSTs and is excluded from this read-only pipeline.
+2. Change the repository variable to `true`. Under Actions → Cloudflare portfolio → Run workflow choose **main** and tick **deploy**. Confirm the SHA and approve the production environment. For CLI dispatch use `gh workflow run deploy-cloudflare.yml --ref main -f deploy=true`. This is also the manual deployment procedure. Return the switch to `false` after the controlled run. Every production release requires explicit dispatch. A push or a re-run of validation alone cannot promote.
+3. The production job serializes releases, rebuilds the approved SHA, dry runs, tests the local Worker and checks main for superseding changes. Before upload it checks the build, account, domain mapping, existing version and KV ID. It uses `cf workers versions create --prebuilt`, verifies the new version's tag and bindings, checks for concurrent changes and uses `cf workers deployments create` for that exact version. These commands separate code from triggers. Avoid direct `cf deploy` or the generic vinext deploy command, which can reconcile triggers or provision resources. Avoid overriding current dashboard settings mid-release.
+4. Confirm two no-store health reads report the expected Git SHA and healthy database sentinel. Review the Chromium checks on all public sections, sitemap, robots, published work and article, project originals, responsive WebPs, anonymous admin protection, CSP, HTTPS and www redirect. The release gate expects at least nine covers and 42 unique screenshots. Update those minima with any intentional content reduction. With the same public settings and the **deployed** SHA use `node --env-file=.env --run smoke:vinext -- --live` to repeat read-only checks. Review Workers & Pages → nimantha-portfolio → Deployments and Observability → Logs. Filter by time and version. Keep cookies, authorization headers, request bodies and raw environment data out of logs.
+5. For an application regression lock deployments, inspect active traffic and manually redeploy the recorded healthy version from Deployments. Confirm its previous SHA and repeat checks. A pre-migration Worker lacking the SHA binding will return 503 from health, so also record a baseline of the old public routes before the first deployment. Worker rollback does not rewind KV data, external systems or database changes. Keep the existing namespace, and review cache/schema compatibility. DNS rollback is a separate owner-approved operation requiring the previously recorded DNS, redirect, TLS and hosting settings. Keep the domain and hosting intact for application rollbacks.
+
+References: [cf in CI](https://developers.cloudflare.com/cf/ci/), [cf projects](https://developers.cloudflare.com/cf/projects/), [environment](https://developers.cloudflare.com/cf/environment-variables/), [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/), [Worker versions](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/), [rollback constraints](https://developers.cloudflare.com/workers/configuration/versions-and-deployments/rollbacks/).
+
+### Legacy hosting archive
+
+These commands describe the former cPanel deployment for recovery reference only. The workflow was retired on the migration branch. The hosting account is managed separately.
+
+<details>
+<summary>Historical setup and troubleshooting</summary>
 
 Keep these repository secrets: `CPANEL_HOST`, `CPANEL_PORT`, `CPANEL_USERNAME`, `CPANEL_APP_PATH`, `CPANEL_SSH_KEY`, optional `CPANEL_SSH_PASSPHRASE`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_SITE_URL`. The site URL must be the public HTTPS origin. Use the new Supabase project's public anon key, never a service-role credential. Apply database migrations before merging; the workflow checks prerequisites but never changes database schema or content.
 
@@ -110,6 +169,9 @@ If an earlier deployment left a real `node_modules` directory in the application
 The workflow uploads the complete bundle before replacing its startup entry, then uploads `tmp/restart.txt`. It verifies the expected revision and public pages/assets through `/api/health` and smoke checks. Release artifacts are retained for 14 days. Uploads happen **in place**, like the original deployment: a failed upload can leave mixed files, and there is no automatic rollback. Keep a hosting backup and the previous successful artifact; restore that artifact to the same root and restart if recovery is needed. Neither a failed health check nor a missing asset is reported as a successful deployment.
 
 The optional versioned-release helpers remain in `scripts/deploy/release.mjs` and `launcher.cjs` for reference and regression coverage, but the active workflow uses `direct.mjs`. Their staging modes and setup variable are not part of normal deployment.
+
+
+</details>
 
 ### Release verification status — 24 November 2026
 
