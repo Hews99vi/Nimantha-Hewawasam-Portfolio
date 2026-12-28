@@ -1,4 +1,5 @@
 import { chromium } from "@playwright/test";
+import { HealthError, verifyHealth } from "./health.mjs";
 
 const production = process.argv.includes("--live");
 const site = "https://nimantha.online";
@@ -21,25 +22,22 @@ async function get(url, status = 200) {
   return response;
 }
 
-async function health() {
-  const response = await get(base + "/api/health");
-  const data = await response.json();
-  check(data.status === "ok" && data.revision === revision &&
-    /no-store/.test(response.headers.get("cache-control")), "Release health mismatch");
-}
+const health = phase => verifyHealth({ base, revision, production, phase });
 
 async function verify() {
   check(/^[0-9a-f]{40}$/.test(revision ?? "") && storage && process.env.NEXT_PUBLIC_SITE_URL === site,
     "Missing revision, storage origin or canonical origin");
   if (production) {
+    if (process.env.GITHUB_SHA) check(revision === process.env.GITHUB_SHA, "Expected revision differs from Actions SHA");
     check(!fixture, "Live checks require hosted storage");
+    await health("readiness");
     const suffix = "/work?smoke=redirect";
     const redirect = await get(site.replace("https://", "https://www.") + suffix, 301);
     check(redirect.headers.get("location") === site + suffix, "www redirect mismatch");
     const http = await fetch(site.replace("https:", "http:") + suffix, { redirect: "manual", signal: AbortSignal.timeout(10000) });
     check([301, 308].includes(http.status) && http.headers.get("location") === site + suffix, "HTTPS redirect mismatch");
   }
-  await health();
+  await health("pre-browser");
   const sitemap = await (await get(base + "/sitemap.xml")).text();
   const urls = Array.from(sitemap.matchAll(/<loc>([^<]+)<\/loc>/g), match => new URL(match[1]));
   const publicPaths = ["/", "/work", "/blog", "/about", "/services", "/contact"];
@@ -129,13 +127,13 @@ async function verify() {
   } finally {
     await browser.close();
   }
-  await health();
+  await health("final");
   console.log("Healthy release", revision);
 }
 
 // Avoid printing browser request URLs, upstream responses or environment values.
 verify().catch(error => {
-  console.error(error instanceof SmokeError && !/https?:|\n/.test(error.message)
+  console.error((error instanceof SmokeError || error instanceof HealthError) && !/https?:|\n/.test(error.message)
     ? error.message.slice(0, 150) : "Worker smoke checks failed. Inspect route status and browser diagnostics.");
   process.exitCode = 1;
 });
