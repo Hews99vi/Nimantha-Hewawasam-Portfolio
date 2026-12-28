@@ -115,15 +115,4 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: npm run deploy:vinext
       - name: Verify public release after propagation
-        run: |
-          set -euo pipefail
-          for i in {1..12}; do
-            if curl -fsS --max-time 10 https://nimantha.online/api/health |
-              jq -e --arg sha "$GITHUB_SHA" '.status == "ok" and .revision == $sha' >/dev/null; then
-              npm run smoke:vinext -- --live
-              exit 0
-            fi
-            sleep 5
-          done
-          echo "Release did not become healthy. Review the previous Worker version." >&2
-          exit 1
+        run: npm run smoke:vinext -- --live

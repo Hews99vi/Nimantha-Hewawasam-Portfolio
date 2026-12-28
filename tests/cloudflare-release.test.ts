@@ -15,6 +15,7 @@ const env = {
   NEXT_PUBLIC_SUPABASE_ANON_KEY: "sb_publishable_synthetic",
 };
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -60,6 +61,7 @@ describe("Cloudflare release boundaries", () => {
 
   it("checks a fresh singleton on each request and fails closed without a Worker revision", async () => {
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const get = vi.fn().mockResolvedValueOnce(Response.json([{ id: "site-intro" }]))
       .mockResolvedValueOnce(Response.json([]))
       .mockResolvedValueOnce(Response.json({ internal: "sensitive" }, { status: 403 }))
@@ -78,5 +80,29 @@ describe("Cloudflare release boundaries", () => {
       expect(await failure.json()).toEqual({ status: "unavailable" });
     }
     expect(get).toHaveBeenCalledTimes(4);
+    expect(warn.mock.calls.map(([, details]) => details)).toEqual([
+      { stage: "upstream-sentinel", timedOut: false },
+      { stage: "upstream-access", timedOut: false },
+      { stage: "upstream-request", timedOut: false },
+      { stage: "release-identity", timedOut: false },
+    ]);
+  });
+
+  it("keeps configuration and upstream timeout diagnostics out of the HTTP response", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const get = vi.fn().mockRejectedValue(new DOMException("private fixture", "TimeoutError"));
+    vi.stubGlobal("fetch", get);
+    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+    for (const valid of [true, false]) {
+      if (!valid) vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+      const result = await GET();
+      expect(result.status).toBe(503);
+      expect(await result.json()).toEqual({ status: "unavailable" });
+    }
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls.map(([, details]) => details)).toEqual([
+      { stage: "upstream-request", timedOut: true },
+      { stage: "configuration", timedOut: false },
+    ]);
   });
 });
